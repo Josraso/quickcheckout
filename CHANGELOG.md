@@ -1,5 +1,10 @@
 # Cambios
 
+## 1.4.2 — 2026-12-28
+
+Arreglado:
+- Se repone la clave del servidor de actualizaciones que llevaba la 1.4.0. La de la 1.4.1 no era la de este módulo.
+
 ## 1.4.1 — 2026-12-28
 
 Arreglado:

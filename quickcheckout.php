@@ -22,7 +22,7 @@ class Quickcheckout extends Module
     {
         $this->name = 'quickcheckout';
         $this->tab = 'checkout';
-        $this->version = '1.4.1';
+        $this->version = '1.4.2';
         $this->author = 'josra';
         $this->need_instance = 0;
         $this->bootstrap = true;

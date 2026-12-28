@@ -45,7 +45,7 @@ class QuickcheckoutUpdater
     const SERVER_URL = 'https://actualizaciones.donxarope.com/';
 
     /** Clave de este módulo en el servidor de actualizaciones: solo vale para él (ficha del módulo en el panel) */
-    const API_KEY = '643c913cbcade489a6badeddc498047a90400dca';
+    const API_KEY = 'd2dd4e7eebcfc9ad5a8ef41215f13c5051afe8c2';
 
     /** Segundos entre avisos automáticos (6 horas) */
     const CHECK_EVERY = 21600;
