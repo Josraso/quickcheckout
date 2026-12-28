@@ -1,89 +1,60 @@
 /**
- * QuickCheckout — JS v1.3
- * Selector de dirección por divs (sin radio buttons problemáticos)
- * + envío AJAX del pedido
+ * QuickCheckout: envío del pedido. La dirección se elige con enlaces normales, que recargan la
+ * página con el envío y el total de esa dirección.
  */
-
-/* Selección de dirección — llamado desde onclick en el TPL */
-function qcSelectAddress(el, addressId) {
-    // Quitar activo de todas las tarjetas
-    var cards = document.querySelectorAll('.qc-address-card');
-    cards.forEach(function (c) { c.classList.remove('qc-address-card--active'); });
-
-    // Activar la seleccionada
-    el.classList.add('qc-address-card--active');
-
-    // Actualizar el hidden input
-    var hidden = document.getElementById('qc-address-id');
-    if (hidden) { hidden.value = addressId; }
-}
-
 (function ($) {
     'use strict';
 
-    var QC = {
-        cfg: window.quickcheckout || {},
+    function showError(message) {
+        var $box = $('#qc-ajax-error');
+        $('#qc-ajax-error-msg').text(message);
+        $box.show();
+        $('html, body').animate({ scrollTop: $box.offset().top - 80 }, 300);
+    }
 
-        init: function () {
-            QC.bindConfirmButton();
-        },
+    function submitOrder($btn) {
+        function release() {
+            $btn.removeClass('qc-btn--loading').prop('disabled', false);
+        }
 
-        getSelectedAddressId: function () {
-            var hidden = document.getElementById('qc-address-id');
-            return hidden ? parseInt(hidden.value, 10) : 0;
-        },
+        $('#qc-ajax-error').hide();
+        $btn.addClass('qc-btn--loading').prop('disabled', true);
 
-        bindConfirmButton: function () {
-            $(document).on('click', '#qc-confirm-btn', function (e) {
-                e.preventDefault();
-                if ($(this).prop('disabled')) { return; }
-                QC.submitOrder($(this));
-            });
-        },
+        $.ajax({
+            url: $btn.data('process-url'),
+            method: 'POST',
+            dataType: 'json',
+            data: {
+                ajax: 1,
+                // attr y no data: jQuery convertiría en número lo que lo parezca
+                token: $btn.attr('data-token'),
+                id_address_delivery: $btn.attr('data-address'),
+                total: $btn.attr('data-total')
+            }
+        }).done(function (response) {
+            if (response && response.success) {
+                window.location.href = response.redirectUrl;
+                return;
+            }
+            showError(response && response.error ? response.error : $btn.attr('data-connection-error'));
+            if (response && response.reload) {
+                // Tiempo para leer el motivo antes de recargar
+                window.setTimeout(function () { window.location.reload(); }, 3500);
+                return;
+            }
+            release();
+        }).fail(function () {
+            showError($btn.attr('data-connection-error'));
+            release();
+        });
+    }
 
-        submitOrder: function ($btn) {
-            var addressId  = QC.getSelectedAddressId();
-            var processUrl = $btn.data('process-url') || QC.cfg.processUrl || '';
-            var token      = $btn.data('token') || '';
-
-            $('#qc-ajax-error').hide();
-
-            $btn.addClass('qc-btn--loading').prop('disabled', true);
-
-            $.ajax({
-                url:      processUrl,
-                method:   'POST',
-                dataType: 'json',
-                data: {
-                    ajax:                1,
-                    token:               token,
-                    id_address_delivery: addressId,
-                },
-                success: function (response) {
-                    if (response && response.success) {
-                        window.location.href = response.redirectUrl;
-                    } else {
-                        var msg = (response && response.error)
-                            ? response.error
-                            : (QC.cfg.labels ? QC.cfg.labels.error : 'Error al procesar el pedido.');
-                        QC.showError(msg);
-                        $btn.removeClass('qc-btn--loading').prop('disabled', false);
-                    }
-                },
-                error: function () {
-                    QC.showError(QC.cfg.labels ? QC.cfg.labels.error : 'Error al procesar el pedido.');
-                    $btn.removeClass('qc-btn--loading').prop('disabled', false);
-                },
-            });
-        },
-
-        showError: function (message) {
-            $('#qc-ajax-error-msg').text(message);
-            $('#qc-ajax-error').show();
-            $('html, body').animate({ scrollTop: $('#qc-ajax-error').offset().top - 80 }, 300);
-        },
-    };
-
-    $(document).ready(function () { QC.init(); });
-
+    $(function () {
+        $(document).on('click', '#qc-confirm-btn', function (e) {
+            e.preventDefault();
+            if (!$(this).prop('disabled')) {
+                submitOrder($(this));
+            }
+        });
+    });
 })(jQuery);
