@@ -47,7 +47,7 @@ class QuickcheckoutProcessorderModuleFrontController extends ModuleFrontControll
         if (!isset($addresses[$idAddress])) {
             $this->fail('address_invalid', true);
         }
-        if ($idAddress !== (int) $cart->id_address_delivery) {
+        if ($idAddress !== (int) $cart->id_address_delivery || $idAddress !== (int) $cart->id_address_invoice) {
             $this->fail('changed', true);
         }
         $qcCart->syncProductAddresses();
@@ -79,7 +79,7 @@ class QuickcheckoutProcessorderModuleFrontController extends ModuleFrontControll
         try {
             $payment->validateOrder(
                 $idCart,
-                (int) $this->module->getOrderStateId($payment->name),
+                (int) $this->module->getOrderStateId($payment->name, $total),
                 $total,
                 $payment->displayName,
                 null,

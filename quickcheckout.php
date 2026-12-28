@@ -22,7 +22,7 @@ class Quickcheckout extends Module
     {
         $this->name = 'quickcheckout';
         $this->tab = 'checkout';
-        $this->version = '1.4.0';
+        $this->version = '1.4.1';
         $this->author = 'josra';
         $this->need_instance = 0;
         $this->bootstrap = true;
@@ -503,11 +503,19 @@ class Quickcheckout extends Module
     /**
      * Estado con el que se crean los pedidos.
      */
-    public function getOrderStateId($paymentName)
+    public function getOrderStateId($paymentName, $total)
     {
         $configured = (int) Configuration::get('QUICKCHECKOUT_ORDER_STATE');
         if ($configured !== self::STATE_AUTO && $this->loadOrderState($configured)) {
             return $configured;
+        }
+
+        // Nada que cobrar (un cupón cubre todo): pagado, como en el checkout nativo
+        if ((float) $total <= 0) {
+            $paid = $this->loadOrderState((int) Configuration::get('PS_OS_PAYMENT'));
+            if ($paid) {
+                return (int) $paid->id;
+            }
         }
 
         // Estado pendiente propio de cada método nativo: es el que envía al cliente sus datos de pago
@@ -662,6 +670,10 @@ class Quickcheckout extends Module
         if (!empty($controller->ajax) || Tools::getValue('ajax') || $_SERVER['REQUEST_METHOD'] !== 'GET') {
             return;
         }
+        // «Volver a pedir»: PrestaShop llena el carrito después de este hook y entonces trae de nuevo a «order»
+        if ($isOrder && Tools::isSubmit('submitReorder')) {
+            return;
+        }
         if (!$this->currentCustomerHasAccess()) {
             return;
         }
@@ -671,9 +683,13 @@ class Quickcheckout extends Module
                 return;
             }
             // Solo al ver el carrito, no al añadir, quitar o cambiar productos
-            if (!in_array((string) Tools::getValue('action'), array('', 'show'), true)
-                || Tools::getValue('add') || Tools::getValue('update') || Tools::getValue('delete')) {
+            if (!in_array((string) Tools::getValue('action'), array('', 'show'), true)) {
                 return;
+            }
+            foreach (array('add', 'update', 'delete', 'addDiscount', 'deleteDiscount') as $operation) {
+                if (Tools::getIsset($operation)) {
+                    return;
+                }
             }
             // Si hay algo que corregir, el cliente tiene que ver el carrito
             $cart = new QuickcheckoutCart($this, $this->context);

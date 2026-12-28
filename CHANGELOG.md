@@ -1,5 +1,13 @@
 # Cambios
 
+## 1.4.1 — 2026-12-28
+
+Arreglado:
+- «Volver a pedir», desde el historial del cliente, vuelve a llenar el carrito y lleva a QuickCheckout. Antes no hacía nada para los grupos con acceso.
+- La dirección de facturación del pedido es siempre la misma que la de envío. Antes podía salir otra si el cliente la había elegido antes en el checkout nativo.
+- Con el estado automático, los pedidos a 0 € (un cupón cubre todo) entran como «Pago aceptado». Antes quedaban pendientes de un pago que no existe.
+- Con «Saltar página del carrito» activado, los enlaces para quitar un cupón funcionan siempre.
+
 ## 1.4.0 — 2026-12-28
 
 Arreglado:

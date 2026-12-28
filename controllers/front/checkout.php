@@ -63,10 +63,12 @@ class QuickcheckoutCheckoutModuleFrontController extends ModuleFrontController
             return;
         }
 
-        if (!isset($this->qcAddresses[$current])) {
+        // La de facturación es siempre la misma: puede quedar otra si pasó antes por el checkout nativo
+        $valid = isset($this->qcAddresses[$current]);
+        if (!$valid || (int) $this->context->cart->id_address_invoice !== $current) {
             $ids = array_keys($this->qcAddresses);
             // qc_set evita recargar sin fin si la dirección no se pudiera guardar
-            if ($this->qcCart->setAddress($ids[0]) && !Tools::getValue('qc_set')) {
+            if ($this->qcCart->setAddress($valid ? $current : $ids[0]) && !Tools::getValue('qc_set')) {
                 Tools::redirect($this->module->getCheckoutUrl(array('qc_set' => 1)));
             }
 
