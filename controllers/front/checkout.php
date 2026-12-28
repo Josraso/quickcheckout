@@ -1,269 +1,164 @@
 <?php
 /**
- * QuickCheckout — Controlador de la página de checkout propia.
+ * Página de checkout de QuickCheckout.
+ *
+ * @author josra
  */
 
 if (!defined('_PS_VERSION_')) {
     exit;
 }
 
-class QuickCheckoutCheckoutModuleFrontController extends ModuleFrontController
+class QuickcheckoutCheckoutModuleFrontController extends ModuleFrontController
 {
     public $ssl = true;
+
+    /** @var QuickcheckoutCart */
+    protected $qcCart;
+
+    /** @var array */
+    protected $qcAddresses = array();
 
     public function init()
     {
         parent::init();
 
+        $link = $this->context->link;
+        // Sin acceso (o módulo apagado): el checkout nativo, que es el que le toca
         if (!$this->module->isQuickCheckoutEnabled() || !$this->module->currentCustomerHasAccess()) {
-            Tools::redirect($this->context->link->getPageLink('index'));
-            return;
+            Tools::redirect($link->getPageLink('order'));
         }
-
         if (!$this->context->customer->isLogged()) {
-            $back = urlencode($this->context->link->getModuleLink('quickcheckout', 'checkout'));
-            Tools::redirect($this->context->link->getPageLink('authentication', null, null, ['back' => $back]));
+            Tools::redirect($link->getPageLink('authentication', null, null, array(
+                'back' => urlencode($this->module->getCheckoutUrl()),
+            )));
+        }
+        if (!$this->context->cart->nbProducts()) {
+            Tools::redirect($this->module->getCartUrl());
+        }
+
+        $this->qcCart = new QuickcheckoutCart($this->module, $this->context);
+        $this->qcAddresses = $this->qcCart->getAddresses();
+        $this->prepareAddress();
+    }
+
+    /**
+     * Deja en el carrito una dirección válida del cliente. Al cambiarla se recarga la página para
+     * que impuestos, envío y totales se calculen con la nueva.
+     */
+    protected function prepareAddress()
+    {
+        if (!$this->qcAddresses) {
             return;
         }
 
-        $cart = $this->context->cart;
-        if (!Validate::isLoadedObject($cart) || $cart->nbProducts() === 0) {
-            Tools::redirect($this->context->link->getPageLink('index'));
+        $current = (int) $this->context->cart->id_address_delivery;
+        $requested = (int) Tools::getValue('qc_address');
+        if ($requested && isset($this->qcAddresses[$requested])
+            && hash_equals(Tools::getToken(false), (string) Tools::getValue('token'))) {
+            if ($requested !== $current && $this->qcCart->setAddress($requested)) {
+                Tools::redirect($this->module->getCheckoutUrl());
+            }
+
             return;
         }
+
+        if (!isset($this->qcAddresses[$current])) {
+            $ids = array_keys($this->qcAddresses);
+            // qc_set evita recargar sin fin si la dirección no se pudiera guardar
+            if ($this->qcCart->setAddress($ids[0]) && !Tools::getValue('qc_set')) {
+                Tools::redirect($this->module->getCheckoutUrl(array('qc_set' => 1)));
+            }
+
+            return;
+        }
+
+        $this->qcCart->syncProductAddresses();
     }
 
     public function initContent()
     {
         parent::initContent();
 
-        $cart     = $this->context->cart;
-        $customer = $this->context->customer;
-        $currency = $this->context->currency;
+        $cart = $this->context->cart;
+        $hasAddress = (bool) $this->qcAddresses;
 
-        // ---- Productos ----
-        $cartProducts = [];
-        foreach ($cart->getProducts() as $product) {
-            $cartProducts[] = [
-                'name'        => $product['name'],
-                'reference'   => $product['reference'],
-                'quantity'    => (int) $product['cart_quantity'],
-                'unit_price'  => Tools::displayPrice($product['price_wt'], $currency),
-                'total'       => Tools::displayPrice($product['total_wt'], $currency),
-                'cover'       => $this->getProductImageUrl($product),
-                'attributes'  => isset($product['attributes']) ? $product['attributes'] : '',
-                'product_url' => $this->context->link->getProductLink((int) $product['id_product']),
-            ];
+        $carrierError = $hasAddress ? $this->qcCart->applyCarrier() : '';
+        $blockError = $this->qcCart->getCartProblem();
+        if ($blockError === '') {
+            $blockError = $carrierError !== '' ? $carrierError : $this->qcCart->getPaymentProblem();
         }
 
-        // ---- Direcciones PRIMERO (pueden actualizar el carrito) ----
-        $addresses    = $customer->getAddresses($this->context->language->id);
-        $addressCount = count($addresses);
-        $addressData  = $this->buildAddressData($addresses, $cart);
+        // Sin transportista asignado, el envío y el total todavía no son los del pedido
+        $totalsReady = $hasAddress && $carrierError === '';
+        $shipping = $totalsReady ? (float) $cart->getOrderTotal(true, Cart::ONLY_SHIPPING) : 0.0;
+        $discounts = (float) $cart->getOrderTotal(true, Cart::ONLY_DISCOUNTS);
+        $wrapping = $cart->gift ? (float) $cart->getOrderTotal(true, Cart::ONLY_WRAPPING) : 0.0;
+        $total = $this->qcCart->getTotal();
 
-        // ---- Transportista ----
-        $carrierId    = $this->module->getConfiguredCarrierId();
-        $carrierOk    = false;
-        $carrierError = '';
-        $shippingCost = 0;
-
-        if (!$carrierId) {
-            $carrierError = $this->module->l('No hay ningún transportista configurado. Contacta con el administrador.');
-        } elseif ($addressCount > 0 && (int) $cart->id_address_delivery) {
-            // Resolver el ID real del transportista disponible
-            $resolvedId = $this->resolveCarrierId($cart, $carrierId, $customer);
-            if ($resolvedId) {
-                $carrierOk        = true;
-                $cart->id_carrier = $resolvedId;
-                $cart->update();
-                $shippingCost = (float) $cart->getOrderTotal(true, Cart::ONLY_SHIPPING);
-            } else {
-                $carrier = new Carrier($carrierId);
-                if (!Validate::isLoadedObject($carrier) || !$carrier->active) {
-                    $carrierError = $this->module->l('El transportista configurado no está activo. Contacta con el administrador.');
-                } else {
-                    $carrierError = $this->module->l('Lo sentimos, no disponemos de envío para tu dirección. Contacta con nosotros.');
-                }
-            }
+        $token = Tools::getToken(false);
+        $selected = (int) $cart->id_address_delivery;
+        $addresses = array();
+        foreach ($this->qcAddresses as $id => $address) {
+            $address['url'] = $this->module->getCheckoutUrl(array('qc_address' => $id, 'token' => $token));
+            $address['selected'] = $id === $selected;
+            $addresses[] = $address;
         }
 
-        // ---- Método de pago ----
-        $paymentModule = $this->module->getConfiguredPaymentModule();
-        $paymentOk     = false;
-        $paymentError  = '';
-        if (!$paymentModule) {
-            $paymentError = $this->module->l('No hay ningún método de pago configurado. Contacta con el administrador.');
-        } else {
-            $inst = Module::getInstanceByName($paymentModule);
-            if (!$inst || !$inst->active) {
-                $paymentError = $this->module->l('El método de pago configurado no está disponible. Contacta con el administrador.');
-            } else {
-                $paymentOk = true;
-            }
-        }
-
-        // ---- Totales ----
-        $subtotal = (float) $cart->getOrderTotal(true, Cart::ONLY_PRODUCTS);
-        $total    = $subtotal + $shippingCost;
-
-        // ---- ¿Se puede pedir? ----
-        $canOrder   = $carrierOk && $paymentOk && $addressCount > 0;
-        $blockError = '';
-        if (!$canOrder && $addressCount > 0) {
-            $blockError = $carrierError ?: $paymentError;
-        }
-
-        $this->context->smarty->assign([
-            'qc_products'        => $cartProducts,
-            'qc_subtotal'        => Tools::displayPrice($subtotal, $currency),
-            'qc_shipping'        => $carrierOk ? Tools::displayPrice($shippingCost, $currency) : '—',
-            'qc_shipping_free'   => $carrierOk && $shippingCost == 0,
-            'qc_total'           => $carrierOk ? Tools::displayPrice($total, $currency) : '—',
-            'qc_address_count'   => $addressCount,
-            'qc_addresses'       => $addressData['list'],
-            'qc_selected_addr'   => $addressData['selected'],
-            'qc_add_address_url' => $this->context->link->getPageLink('address', null, null, [
-                'back' => urlencode($this->context->link->getModuleLink('quickcheckout', 'checkout')),
-            ]),
-            'qc_can_order'       => $canOrder,
-            'qc_block_error'     => $blockError,
-            'qc_cart_url'        => $this->context->link->getPageLink('cart', null, null, ['action' => 'show']),
-            'qc_process_url'     => $this->context->link->getModuleLink('quickcheckout', 'processorder'),
-            'qc_token'           => Tools::getToken(false),
-        ]);
+        $this->context->smarty->assign(array(
+            'qc_products' => $this->getProducts(),
+            'qc_subtotal' => $this->module->formatPrice($cart->getOrderTotal(true, Cart::ONLY_PRODUCTS)),
+            'qc_discounts' => $discounts > 0 ? $this->module->formatPrice(-$discounts) : '',
+            'qc_wrapping' => $wrapping > 0 ? $this->module->formatPrice($wrapping) : '',
+            'qc_shipping' => $totalsReady ? $this->module->formatPrice($shipping) : '—',
+            'qc_shipping_free' => $totalsReady && $shipping == 0,
+            'qc_virtual' => (bool) $cart->isVirtualCart(),
+            'qc_total' => $totalsReady ? $this->module->formatPrice($total) : '—',
+            'qc_total_raw' => number_format($total, 6, '.', ''),
+            'qc_addresses' => $addresses,
+            'qc_selected_addr' => $selected,
+            // Al guardar la dirección, PrestaShop vuelve a «order», que trae de nuevo a esta página
+            'qc_add_address_url' => $this->context->link->getPageLink('address', null, null, array('back' => 'order')),
+            'qc_can_order' => $hasAddress && $blockError === '',
+            'qc_block_error' => $blockError,
+            'qc_cart_url' => $this->module->getCartUrl(),
+            'qc_process_url' => $this->context->link->getModuleLink($this->module->name, 'processorder', array(), true),
+            'qc_connection_error' => $this->module->getMessage('connection'),
+            'qc_token' => $token,
+        ));
 
         $this->setTemplate('module:quickcheckout/views/templates/front/checkout.tpl');
     }
 
-    /* =========================================================
-       HELPERS PRIVADOS
-    ========================================================= */
-
-    /**
-     * Resuelve el id_carrier real y disponible para este carrito.
-     *
-     * Estrategia:
-     * 1. Buscar el transportista en la lista de disponibles por id_carrier exacto
-     * 2. Buscar por id_reference (PS crea nuevo id al editar un transportista)
-     * 3. Como último recurso: verificar zona del transportista manualmente
-     *
-     * Devuelve el id_carrier correcto o 0 si no disponible.
-     */
-    private function resolveCarrierId(Cart $cart, int $carrierId, Customer $customer): int
+    protected function getProducts()
     {
-        $carrier = new Carrier($carrierId);
-        if (!Validate::isLoadedObject($carrier) || !$carrier->active) {
-            return 0;
+        $products = array();
+        foreach ($this->context->cart->getProducts() as $product) {
+            // Llega como «producto-imagen»; el enlace solo necesita la imagen
+            $image = isset($product['id_image']) ? (string) $product['id_image'] : '';
+            if (strpos($image, 'default') === false && strpos($image, '-') !== false) {
+                $image = substr($image, strrpos($image, '-') + 1);
+            }
+            $products[] = array(
+                'name' => $product['name'],
+                'reference' => $product['reference'],
+                'quantity' => (int) $product['cart_quantity'],
+                'unit_price' => $this->module->formatPrice($product['price_wt']),
+                'total' => $this->module->formatPrice($product['total_wt']),
+                'cover' => $image !== '' ? $this->context->link->getImageLink($product['link_rewrite'], $image, 'small_default') : '',
+                'attributes' => isset($product['attributes']) ? $product['attributes'] : '',
+                'product_url' => $this->context->link->getProductLink(
+                    (int) $product['id_product'],
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    (int) $product['id_product_attribute']
+                ),
+            );
         }
 
-        $idReference    = (int) $carrier->id_reference;
-        $customerGroups = $customer->isLogged()
-            ? $customer->getGroups()
-            : [(int) Configuration::get('PS_UNIDENTIFIED_GROUP')];
-
-        $availableCarriers = Carrier::getCarriersForOrder(
-            (int) $cart->id_address_delivery,
-            $customerGroups,
-            $cart
-        );
-
-        // Paso 1: id_carrier exacto
-        foreach ($availableCarriers as $c) {
-            if ((int) $c['id_carrier'] === $carrierId) {
-                return $carrierId;
-            }
-        }
-
-        // Paso 2: mismo id_reference
-        if ($idReference > 0) {
-            foreach ($availableCarriers as $c) {
-                $ac = new Carrier((int) $c['id_carrier']);
-                if (Validate::isLoadedObject($ac) && (int) $ac->id_reference === $idReference) {
-                    return (int) $c['id_carrier'];
-                }
-            }
-        }
-
-        // Paso 3: verificar zona directamente en la BD
-        // Address::getZoneById necesita id_zone, no id_address
-        $address = new Address((int) $cart->id_address_delivery);
-        if (Validate::isLoadedObject($address)) {
-            // Obtener el id_zone desde el país/estado de la dirección
-            $idZone = 0;
-            if ($address->id_state) {
-                $state  = new State((int) $address->id_state);
-                $idZone = Validate::isLoadedObject($state) ? (int) $state->id_zone : 0;
-            }
-            if (!$idZone && $address->id_country) {
-                $country = new Country((int) $address->id_country);
-                $idZone  = Validate::isLoadedObject($country) ? (int) $country->id_zone : 0;
-            }
-
-            if ($idZone && $carrier->getZone($idZone)) {
-                return $carrierId;
-            }
-        }
-
-        return 0;
-    }
-
-    private function getProductImageUrl(array $product): string
-    {
-        $images = Image::getImages($this->context->language->id, (int) $product['id_product']);
-        if (!empty($images)) {
-            $imageId  = (int) $images[0]['id_image'];
-            $imageObj = new Image($imageId);
-            $path     = _PS_IMG_DIR_ . 'p/' . $imageObj->getExistingImgPath() . '-small_default.jpg';
-            if (file_exists($path)) {
-                return $this->context->link->getImageLink(
-                    $product['link_rewrite'],
-                    $imageId,
-                    'small_default'
-                );
-            }
-        }
-
-        if (!empty($product['id_image'])) {
-            $imgId = is_array($product['id_image'])
-                ? (int) $product['id_image']['id_image']
-                : (int) $product['id_image'];
-            if ($imgId > 0) {
-                return $this->context->link->getImageLink(
-                    $product['link_rewrite'],
-                    $imgId,
-                    'small_default'
-                );
-            }
-        }
-
-        return '';
-    }
-
-    private function buildAddressData(array $addresses, Cart $cart): array
-    {
-        $list = [];
-        foreach ($addresses as $addr) {
-            $list[] = [
-                'id'    => (int) $addr['id_address'],
-                'alias' => $addr['alias'],
-                'name'  => $addr['firstname'] . ' ' . $addr['lastname'],
-                'line1' => $addr['address1'] . (!empty($addr['address2']) ? ', ' . $addr['address2'] : ''),
-                'line2' => $addr['postcode'] . ', ' . $addr['city'] . ', ' . $addr['country'],
-            ];
-        }
-
-        $selected = null;
-        if (count($list) === 1) {
-            $selected = $list[0]['id'];
-            if ((int) $cart->id_address_delivery !== $selected) {
-                $cart->id_address_delivery = $selected;
-                $cart->id_address_invoice  = $selected;
-                $cart->update();
-            }
-        } elseif (count($list) > 1) {
-            $selected = (int) $cart->id_address_delivery ?: $list[0]['id'];
-        }
-
-        return ['list' => $list, 'selected' => $selected];
+        return $products;
     }
 }

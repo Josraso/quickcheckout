@@ -1,5 +1,5 @@
 /* ============================================================
-   QuickCheckout — CSS v1.3
+   QuickCheckout — estilos del checkout
    Layout: una columna. Estilo Warehouse / turquesa #25b9d7
 ============================================================ */
 
@@ -204,8 +204,11 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
     gap: 12px;
-    padding: 0 22px 12px;
+    padding: 14px 22px 12px;
 }
+
+.qc-address-card,
+.qc-address-card:hover { color: inherit; text-decoration: none; }
 
 .qc-address-card {
     display: flex;

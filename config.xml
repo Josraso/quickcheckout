@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<module>
+    <name>quickcheckout</name>
+    <displayName><![CDATA[QuickCheckout]]></displayName>
+    <version><![CDATA[1.4.0]]></version>
+    <description><![CDATA[Checkout en una sola página para los grupos de clientes que elijas, con transportista y método de pago asignados.]]></description>
+    <author><![CDATA[josra]]></author>
+    <tab><![CDATA[checkout]]></tab>
+    <is_configurable>1</is_configurable>
+    <need_instance>0</need_instance>
+    <limited_countries></limited_countries>
+</module>

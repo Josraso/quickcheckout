@@ -66,6 +66,19 @@
         <span>{l s='Subtotal' mod='quickcheckout'}</span>
         <span>{$qc_subtotal|escape:'htmlall':'UTF-8'}</span>
       </div>
+      {if $qc_discounts}
+        <div class="qc-totals__row">
+          <span>{l s='Descuentos' mod='quickcheckout'}</span>
+          <span class="qc-free">{$qc_discounts|escape:'htmlall':'UTF-8'}</span>
+        </div>
+      {/if}
+      {if $qc_wrapping}
+        <div class="qc-totals__row">
+          <span>{l s='Envoltorio de regalo' mod='quickcheckout'}</span>
+          <span>{$qc_wrapping|escape:'htmlall':'UTF-8'}</span>
+        </div>
+      {/if}
+      {if !$qc_virtual}
       <div class="qc-totals__row">
         <span>{l s='Envío' mod='quickcheckout'}</span>
         <span>
@@ -76,6 +89,7 @@
           {/if}
         </span>
       </div>
+      {/if}
       <div class="qc-totals__row qc-totals__row--total">
         <span>{l s='Total (impuestos inc.)' mod='quickcheckout'}</span>
         <span>{$qc_total|escape:'htmlall':'UTF-8'}</span>
@@ -92,20 +106,20 @@
       {l s='Dirección de envío' mod='quickcheckout'}
     </h2>
 
-    {if $qc_address_count == 0}
+    {if !$qc_addresses}
 
       <div class="qc-notice qc-notice--info">
-        <p>{l s='No tienes ninguna dirección de envío guardada.' mod='quickcheckout'}</p>
+        <p>{l s='No tienes ninguna dirección guardada. Añade una para completar el pedido.' mod='quickcheckout'}</p>
       </div>
       <a href="{$qc_add_address_url|escape:'htmlall':'UTF-8'}" class="qc-btn qc-btn--outline">
         + {l s='Añadir dirección de envío' mod='quickcheckout'}
       </a>
 
-    {elseif $qc_address_count == 1}
+    {elseif $qc_addresses|count == 1}
 
-      <input type="hidden" id="qc-address-id" value="{$qc_addresses[0].id|intval}">
       <div class="qc-address-single">
         <div class="qc-address-single__name">{$qc_addresses[0].name|escape:'htmlall':'UTF-8'}</div>
+        {if $qc_addresses[0].company}<div class="qc-address-single__line">{$qc_addresses[0].company|escape:'htmlall':'UTF-8'}</div>{/if}
         <div class="qc-address-single__line">{$qc_addresses[0].line1|escape:'htmlall':'UTF-8'}</div>
         <div class="qc-address-single__line">{$qc_addresses[0].line2|escape:'htmlall':'UTF-8'}</div>
       </div>
@@ -117,22 +131,23 @@
 
       <div class="qc-address-grid">
         {foreach $qc_addresses as $addr}
-          <div
-            class="qc-address-card {if $addr.id == $qc_selected_addr}qc-address-card--active{/if}"
-            data-id="{$addr.id|intval}"
-            onclick="qcSelectAddress(this, {$addr.id|intval})"
+          <a
+            href="{$addr.url|escape:'htmlall':'UTF-8'}"
+            class="qc-address-card {if $addr.selected}qc-address-card--active{/if}"
+            {if $addr.selected}aria-current="true"{/if}
+            rel="nofollow"
           >
-            <div class="qc-address-card__dot"></div>
-            <div class="qc-address-card__body">
+            <span class="qc-address-card__dot"></span>
+            <span class="qc-address-card__body">
               <span class="qc-address-card__alias">{$addr.alias|escape:'htmlall':'UTF-8'}</span>
               <span class="qc-address-card__name">{$addr.name|escape:'htmlall':'UTF-8'}</span>
+              {if $addr.company}<span class="qc-address-card__line">{$addr.company|escape:'htmlall':'UTF-8'}</span>{/if}
               <span class="qc-address-card__line">{$addr.line1|escape:'htmlall':'UTF-8'}</span>
               <span class="qc-address-card__line">{$addr.line2|escape:'htmlall':'UTF-8'}</span>
-            </div>
-          </div>
+            </span>
+          </a>
         {/foreach}
       </div>
-      <input type="hidden" id="qc-address-id" value="{$qc_selected_addr|intval}">
       <a href="{$qc_add_address_url|escape:'htmlall':'UTF-8'}" class="qc-link qc-link--small">
         + {l s='Añadir nueva dirección' mod='quickcheckout'}
       </a>
@@ -151,18 +166,22 @@
     </div>
   {/if}
 
-  <div id="qc-ajax-error" class="qc-notice qc-notice--error" style="display:none;">
+  <div id="qc-ajax-error" class="qc-notice qc-notice--error" role="alert" style="display:none;">
     <svg class="qc-notice__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-    <div><strong>{l s='Error' mod='quickcheckout'}</strong><p id="qc-ajax-error-msg"></p></div>
+    <div><strong>{l s='El pedido no se ha completado' mod='quickcheckout'}</strong><p id="qc-ajax-error-msg"></p></div>
   </div>
 
   <div class="qc-actions">
     <button
       id="qc-confirm-btn"
       class="qc-btn qc-btn--primary qc-btn--full"
-      {if !$qc_can_order || $qc_address_count == 0}disabled{/if}
+      type="button"
+      {if !$qc_can_order}disabled{/if}
       data-process-url="{$qc_process_url|escape:'htmlall':'UTF-8'}"
       data-token="{$qc_token|escape:'htmlall':'UTF-8'}"
+      data-address="{$qc_selected_addr|intval}"
+      data-total="{$qc_total_raw|escape:'htmlall':'UTF-8'}"
+      data-connection-error="{$qc_connection_error|escape:'htmlall':'UTF-8'}"
     >
       {l s='Completar pedido' mod='quickcheckout'}
     </button>

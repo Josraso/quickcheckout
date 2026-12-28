@@ -1,199 +1,152 @@
 <?php
 /**
- * QuickCheckout — Controlador de proceso del pedido (AJAX).
+ * Crea el pedido (AJAX desde la página de checkout).
+ *
+ * @author josra
  */
 
 if (!defined('_PS_VERSION_')) {
     exit;
 }
 
-class QuickCheckoutProcessorderModuleFrontController extends ModuleFrontController
+class QuickcheckoutProcessorderModuleFrontController extends ModuleFrontController
 {
-    public $ssl  = true;
-    public $ajax = true;
+    public $ssl = true;
 
     public function postProcess()
     {
-        if (!$this->isAjaxRequest()) {
-            Tools::redirect($this->context->link->getModuleLink('quickcheckout', 'checkout'));
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            Tools::redirect($this->module->getCheckoutUrl());
         }
 
+        // La misma puerta que la página: módulo activo, sesión iniciada, token y grupo con acceso
         if (!$this->module->isQuickCheckoutEnabled()) {
-            $this->jsonError($this->module->l('El módulo no está activo.'));
+            $this->fail('disabled', true);
         }
-
         if (!$this->context->customer->isLogged()) {
-            $this->jsonError($this->module->l('Debes iniciar sesión para completar el pedido.'));
+            $this->fail('login', true);
+        }
+        if (!hash_equals(Tools::getToken(false), (string) Tools::getValue('token'))) {
+            $this->fail('token', true);
+        }
+        if (!$this->module->currentCustomerHasAccess()) {
+            $this->fail('disabled', true);
         }
 
-        $cart     = $this->context->cart;
+        $cart = $this->context->cart;
         $customer = $this->context->customer;
+        $qcCart = new QuickcheckoutCart($this->module, $this->context);
 
-        if (!Validate::isLoadedObject($cart) || $cart->nbProducts() === 0) {
-            $this->jsonError($this->module->l('Tu carrito está vacío.'));
+        if (!Validate::isLoadedObject($cart) || (int) $cart->id_customer !== (int) $customer->id) {
+            $this->fail('cart_empty', true);
         }
 
-        // Dirección de envío
-        $addressId = (int) Tools::getValue('id_address_delivery');
-        if ($addressId) {
-            $address = new Address($addressId);
-            if (!Validate::isLoadedObject($address) || (int) $address->id_customer !== (int) $customer->id) {
-                $this->jsonError($this->module->l('La dirección seleccionada no es válida.'));
-            }
-            $cart->id_address_delivery = $addressId;
-            $cart->id_address_invoice  = $addressId;
-            $cart->update();
+        // La dirección que ve el cliente tiene que ser la del carrito
+        $idAddress = (int) Tools::getValue('id_address_delivery');
+        $addresses = $qcCart->getAddresses();
+        if (!isset($addresses[$idAddress])) {
+            $this->fail('address_invalid', true);
+        }
+        if ($idAddress !== (int) $cart->id_address_delivery) {
+            $this->fail('changed', true);
+        }
+        $qcCart->syncProductAddresses();
+
+        $problem = $qcCart->applyCarrier();
+        if ($problem === '') {
+            $problem = $qcCart->getCartProblem();
+        }
+        if ($problem === '') {
+            $problem = $qcCart->getPaymentProblem();
+        }
+        if ($problem !== '') {
+            $this->respond(array('success' => false, 'error' => $problem));
         }
 
-        if (!(int) $cart->id_address_delivery) {
-            $this->jsonError($this->module->l('No tienes ninguna dirección de envío.'));
+        // Y el total, el que se le ha enseñado
+        $total = $qcCart->getTotal();
+        if (abs($total - (float) Tools::getValue('total')) >= 0.01) {
+            $this->fail('changed', true);
         }
 
-        // Transportista
-        $carrierId = $this->module->getConfiguredCarrierId();
-        if (!$carrierId) {
-            $this->jsonError($this->module->l('No hay ningún transportista configurado. Contacta con el administrador.'));
-        }
+        $this->createOrder($cart, $customer, $qcCart->getPaymentModule(), $total);
+    }
 
-        $resolvedCarrierId = $this->resolveCarrierId($cart, $carrierId, $customer);
-        if (!$resolvedCarrierId) {
-            $this->jsonError($this->module->l('Lo sentimos, no disponemos de envío para tu dirección de envío.'));
-        }
-
-        $cart->id_carrier = $resolvedCarrierId;
-        $cart->update();
-
-        // Método de pago
-        $paymentModuleName = $this->module->getConfiguredPaymentModule();
-        if (!$paymentModuleName) {
-            $this->jsonError($this->module->l('No hay ningún método de pago configurado. Contacta con el administrador.'));
-        }
-
-        $paymentModule = Module::getInstanceByName($paymentModuleName);
-        if (!$paymentModule || !$paymentModule->active) {
-            $this->jsonError($this->module->l('El método de pago configurado no está disponible.'));
-        }
-
-        // Crear el pedido
+    protected function createOrder(Cart $cart, Customer $customer, PaymentModule $payment, $total)
+    {
+        $idCart = (int) $cart->id;
+        $reason = '';
         try {
-            $total = (float) $cart->getOrderTotal(true, Cart::BOTH);
-
-            $paymentModule->validateOrder(
-                (int) $cart->id,
-                (int) Configuration::get('PS_OS_PAYMENT'),
+            $payment->validateOrder(
+                $idCart,
+                (int) $this->module->getOrderStateId($payment->name),
                 $total,
-                $paymentModule->displayName,
+                $payment->displayName,
                 null,
-                [],
+                $this->module->getPaymentMailVars($payment->name),
                 (int) $this->context->currency->id,
                 false,
                 $customer->secure_key
             );
-
-            $orderId = (int) Order::getOrderByCartId((int) $cart->id);
-            if (!$orderId) {
-                $this->jsonError($this->module->l('No se pudo registrar el pedido. Por favor, inténtalo de nuevo.'));
-            }
-
-            $confirmUrl = $this->context->link->getPageLink(
-                'order-confirmation',
-                null,
-                null,
-                [
-                    'id_cart'   => (int) $cart->id,
-                    'id_module' => (int) $paymentModule->id,
-                    'id_order'  => $orderId,
-                    'key'       => $customer->secure_key,
-                ]
-            );
-
-            $this->jsonSuccess($confirmUrl);
-
         } catch (Exception $e) {
+            $reason = $e->getMessage();
+        } catch (Throwable $e) {
+            $reason = $e->getMessage();
+        }
+
+        // Si otro módulo falla después de crearlo, el pedido existe: el cliente no debe repetirlo
+        $idOrder = (int) $payment->currentOrder;
+        if (!$idOrder) {
+            $idOrder = method_exists('Order', 'getIdByCartId')
+                ? (int) Order::getIdByCartId($idCart)
+                : (int) Order::getOrderByCartId($idCart);
+        }
+        if ($reason !== '' || !$idOrder) {
             PrestaShopLogger::addLog(
-                'QuickCheckout error: ' . $e->getMessage(),
-                3, null, 'Cart', (int) $cart->id, true
+                'QuickCheckout: ' . ($idOrder ? 'pedido ' . $idOrder . ' creado, pero con un error: ' : 'no se pudo crear el pedido: ')
+                . ($reason !== '' ? $reason : 'el método de pago ' . $payment->name . ' no devolvió ningún pedido'),
+                3,
+                null,
+                'Cart',
+                $idCart,
+                true
             );
-            $this->jsonError($this->module->l('Ha ocurrido un error al procesar el pedido. Por favor, inténtalo de nuevo.'));
         }
+        if (!$idOrder) {
+            $this->respond(array(
+                'success' => false,
+                'error' => sprintf($this->module->getMessage('order_failed'), $idCart),
+            ));
+        }
+
+        $this->respond(array(
+            'success' => true,
+            'redirectUrl' => $this->context->link->getPageLink('order-confirmation', null, null, array(
+                'id_cart' => $idCart,
+                'id_module' => (int) $payment->id,
+                'id_order' => $idOrder,
+                'key' => $customer->secure_key,
+            )),
+        ));
     }
 
-    /* =========================================================
-       HELPERS — idénticos a checkout.php para consistencia
-    ========================================================= */
-
-    private function resolveCarrierId(Cart $cart, int $carrierId, Customer $customer): int
+    protected function fail($message, $reload = false)
     {
-        $carrier = new Carrier($carrierId);
-        if (!Validate::isLoadedObject($carrier) || !$carrier->active) {
-            return 0;
-        }
-
-        $idReference    = (int) $carrier->id_reference;
-        $customerGroups = $customer->isLogged()
-            ? $customer->getGroups()
-            : [(int) Configuration::get('PS_UNIDENTIFIED_GROUP')];
-
-        $availableCarriers = Carrier::getCarriersForOrder(
-            (int) $cart->id_address_delivery,
-            $customerGroups,
-            $cart
-        );
-
-        // Paso 1: id_carrier exacto
-        foreach ($availableCarriers as $c) {
-            if ((int) $c['id_carrier'] === $carrierId) {
-                return $carrierId;
-            }
-        }
-
-        // Paso 2: mismo id_reference
-        if ($idReference > 0) {
-            foreach ($availableCarriers as $c) {
-                $ac = new Carrier((int) $c['id_carrier']);
-                if (Validate::isLoadedObject($ac) && (int) $ac->id_reference === $idReference) {
-                    return (int) $c['id_carrier'];
-                }
-            }
-        }
-
-        // Paso 3: verificar zona directamente
-        $address = new Address((int) $cart->id_address_delivery);
-        if (Validate::isLoadedObject($address)) {
-            $idZone = 0;
-            if ($address->id_state) {
-                $state  = new State((int) $address->id_state);
-                $idZone = Validate::isLoadedObject($state) ? (int) $state->id_zone : 0;
-            }
-            if (!$idZone && $address->id_country) {
-                $country = new Country((int) $address->id_country);
-                $idZone  = Validate::isLoadedObject($country) ? (int) $country->id_zone : 0;
-            }
-
-            if ($idZone && $carrier->getZone($idZone)) {
-                return $carrierId;
-            }
-        }
-
-        return 0;
+        $this->respond(array(
+            'success' => false,
+            'error' => $this->module->getMessage($message),
+            'reload' => (bool) $reload,
+        ));
     }
 
-    private function isAjaxRequest(): bool
+    protected function respond(array $data)
     {
-        return (bool) Tools::getValue('ajax')
-            || (isset($_SERVER['HTTP_X_REQUESTED_WITH'])
-                && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest');
-    }
-
-    private function jsonSuccess(string $redirectUrl): void
-    {
-        header('Content-Type: application/json');
-        die(json_encode(['success' => true, 'redirectUrl' => $redirectUrl]));
-    }
-
-    private function jsonError(string $message): void
-    {
-        header('Content-Type: application/json');
-        die(json_encode(['success' => false, 'error' => $message]));
+        // Un aviso de PHP o de otro módulo no debe romper el JSON
+        while (ob_get_level() > 0 && ob_get_length()) {
+            ob_end_clean();
+        }
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        die(json_encode($data));
     }
 }
